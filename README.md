@@ -1,2 +1,26 @@
-# outbox-ack
-Go CLI for tracking notification delivery per recipient in SQLite
+# outbox-ack — техническое задание
+
+Напиши Go-утилиту с двумя командами. `pending` возвращает события, которые ещё нужно доставить в чат. `ack` записывает, что чат получил событие.
+
+## Вход → ожидаемый результат (ОР)
+
+Создай новую базу командой `sqlite3 demo.sqlite < demo.sql`. Выполни пункты по порядку. Каждый пункт — отдельный запуск `./archive-delivery <команда> --db demo.sqlite`. Вход — JSON в `stdin`, ОР при успехе — JSON в `stdout` и код выхода 0.
+
+| № | Команда | Вход | ОР |
+|---|---|---|---|
+| 1 | `pending` | `{"chatId":"chat-a"}` | `{"eventIds":["evt-001","evt-002"]}` |
+| 2 | `pending` | `{"chatId":"chat-a","limit":1}` | `{"eventIds":["evt-001"]}` |
+| 3 | `ack` | `{"chatId":"chat-a","archiveEventId":"evt-001"}` | `{"ok":true}` |
+| 4 | `ack` повторно | `{"chatId":"chat-a","archiveEventId":"evt-001"}` | `{"ok":true}`. Число отметок и время доставки прежние. |
+| 5 | `pending` | `{"chatId":"chat-a"}` | `{"eventIds":["evt-002"]}` |
+| 6 | `pending` | `{"chatId":"chat-b"}` | `{"eventIds":["evt-001","evt-002"]}` |
+| 7 | `ack` | `{"chatId":"chat-a","archiveEventId":"evt-002"}` | `{"ok":true}` |
+| 8 | `pending` | `{"chatId":"chat-a"}` | `{"eventIds":[]}` |
+
+## Правила приёмки
+
+1. **Очередь.** Выбирать события с существующей вакансией и строкой `vacancy_ai_results`, ожидающие доставки в указанный чат. Сортировать по `created_at`, затем по ID события, оба по возрастанию. Потом применять `limit` (положительное целое, по умолчанию 20).
+2. **Хранение.** В [схеме SQLite](demo.sql) команда `ack` записывает три отметки в одной транзакции. В `vacancy_application_archive_event_notifications` ключ — событие и чат. В `vacancy_application_archive_notifications` и `vacancy_ai_notifications` — вакансия и чат. При сбое откатить все записи. При одновременных подтверждениях одной доставки дубликатов нет.
+3. **Ошибки.** Код выхода ненулевой, `stdout` пуст. В `stderr` вернуть JSON вида `{"code":"event_not_found"}`. Неизвестное событие → `event_not_found`. Неверный JSON, пустой ID или неверный лимит → `invalid_input`. Ошибка SQLite, отсутствующий файл или неподходящая схема → `database_error`.
+4. **Рабочий режим.** Для `ack --runtime` к входу добавить `"lease":{"ownerId":"worker-a","epoch":7}`. В транзакции проверить владельца, период и срок полномочий по записи `application-runtime` в `application_runtime_lease`. Совпали и срок действует → `{"ok":true}`. Право утрачено → `{"code":"lease_lost"}`, отметок нет.
+5. **Подключение.** Приложение на TypeScript вызывает бинарник из `OUTBOX_ACK_BIN` с путём к своей БД и флагом `--runtime` после успешной отправки. Ошибка отправки → ноль вызовов `ack`. Счётчик доставки увеличивается после успешного `ack`. Без настройки используется прежняя функция. Проверка совместимости — на общем временном файле: отметка из TypeScript видна Go и наоборот.
